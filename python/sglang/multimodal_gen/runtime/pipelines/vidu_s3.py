@@ -16,6 +16,7 @@ from sglang.multimodal_gen.runtime.loader.vidu_s3_weights import (
     download_vidu_s3_snapshot,
 )
 from sglang.multimodal_gen.runtime.managers.memory_managers.component_residency_strategies import (
+    ComponentOffloadStrategy,
     ComponentResidencyStrategy,
 )
 from sglang.multimodal_gen.runtime.pipelines_core.composed_pipeline_base import (
@@ -136,12 +137,12 @@ class ViduS3Pipeline(ComposedPipelineBase):
     def create_pipeline_stages(self, server_args):
         avatar = self.snapshot.task == "avatar"
         fold_text = server_args.encoder_parallel == "fold" and server_args.num_gpus > 1
-        cpu_components = (
+        conditioning_components = (
             ("audio_encoder", "audio_vae")
             if fold_text
             else ("text_encoder", "audio_encoder", "audio_vae")
         )
-        for name in cpu_components:
+        for name in conditioning_components:
             if (
                 name in self.modules
                 and server_args.explicit_residency_mode(name) is None
@@ -149,7 +150,13 @@ class ViduS3Pipeline(ComposedPipelineBase):
                     name
                 )
             ):
-                self.component_residency_strategies[name] = ComponentResidencyStrategy()
+                # The non-folded Avatar encoder runs on the replica driver. Keep
+                # its weights on host between text encoding and video generation.
+                self.component_residency_strategies[name] = (
+                    ComponentOffloadStrategy()
+                    if avatar and name == "text_encoder"
+                    else ComponentResidencyStrategy()
+                )
         self.add_stage(ViduS3TextEncodingStage(self.modules, fold_text))
         if avatar:
             self.add_stage(ViduS3AudioEncodingStage(self.modules))

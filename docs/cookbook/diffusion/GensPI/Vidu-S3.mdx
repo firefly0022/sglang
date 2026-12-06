@@ -94,7 +94,7 @@ For multipart HTTP uploads, supply `num_frames` explicitly when editing a clip o
 
 All four variants include their own high-resolution refiner. Leave the optional SGLang postprocessing flags `--enable-frame-interpolation` and `--enable-upscaling` off for Vidu S3.
 
-The default recipe runs the text and audio encoders on the CPU and exchanges video token shards across the replica. To stream transformer blocks from host memory, replace `--dit-cpu-offload true` with `--layerwise-offload-components dit`. Use `all` to stream the encoders and VAE as well. This moves conditioning to the GPU and can change the output at a fixed seed.
+By default, Avatar runs T5Gemma on the replica driver GPU during text encoding and offloads it before video generation. The audio encoders run on the CPU. Editing runs its text encoder on the CPU by default. All four variants exchange video token shards across the replica. To stream transformer blocks from host memory, replace `--dit-cpu-offload true` with `--layerwise-offload-components dit`. Use `all` to stream the encoders and VAE as well. Changing encoder placement can change the output at a fixed seed.
 
 On four GPUs, Mini also supports `--tp-size 2 --sp-degree 2 --ulysses-degree 2` to shard the feed-forward weights while exchanging attention heads across each sequence group. Add `--encoder-parallel fold` to shard T5Gemma projections across the replica. Pro uses all four exported weight slices. The default VAE follows the released tile boundaries. Use `--vae-config.parallel-decode-mode spatial_shard` to run the native Wan spatially sharded causal decoder.
 

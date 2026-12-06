@@ -13,6 +13,9 @@ from sglang.multimodal_gen.registry import (
     get_model_info,
     is_registered_diffusion_model_path,
 )
+from sglang.multimodal_gen.runtime.managers.memory_managers.component_residency_strategies import (
+    ComponentOffloadStrategy,
+)
 from sglang.multimodal_gen.runtime.managers.request_cancel_error import (
     RequestCancelledError,
 )
@@ -20,12 +23,45 @@ from sglang.multimodal_gen.runtime.models.dits.vidu_s3.dense_backbone import (
     ViduS3DenseBackbone,
 )
 from sglang.multimodal_gen.runtime.models.dits.vidu_s3.layers import renoise_avatar_head
+from sglang.multimodal_gen.runtime.pipelines.vidu_s3 import ViduS3Pipeline
+from sglang.multimodal_gen.runtime.pipelines_core.stages.base import (
+    StageParallelismType,
+)
 from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.vidu_s3 import (
     denoising,
 )
 from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.vidu_s3.timeline import (
     parse_avatar_reference_timeline,
 )
+
+
+def test_avatar_default_text_encoder_runs_on_driver_and_offloads():
+    """A CPU-loaded T5 must move to the driver GPU for offline caption encoding."""
+    stages = []
+    pipeline = SimpleNamespace(
+        snapshot=SimpleNamespace(task="avatar"),
+        modules={
+            name: torch.nn.Identity()
+            for name in ViduS3Pipeline._required_config_modules
+        },
+        component_residency_strategies={},
+        add_stage=stages.append,
+    )
+    server_args = SimpleNamespace(
+        encoder_parallel=None,
+        num_gpus=4,
+        explicit_residency_mode=lambda name: None,
+        should_configure_layerwise_offload_for_lazy_component=lambda name: False,
+    )
+    ViduS3Pipeline.create_pipeline_stages(pipeline, server_args)
+    assert (
+        stages[0].parallelism_type
+        == StageParallelismType.MAIN_RANK_ONLY_AND_SEND_TO_OTHERS
+    )
+    assert isinstance(
+        pipeline.component_residency_strategies["text_encoder"],
+        ComponentOffloadStrategy,
+    )
 
 
 def test_native_root_without_diffusers_metadata(tmp_path):
