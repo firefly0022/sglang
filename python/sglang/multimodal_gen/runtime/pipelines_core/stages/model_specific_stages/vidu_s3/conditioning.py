@@ -18,7 +18,7 @@ from sglang.multimodal_gen.runtime.pipelines_core.stages.base import (
 )
 
 from .audio import _build_avatar_audio
-from .media import _image, _video
+from .media import _image, _video, load_avatar_reference
 
 
 class _ViduS3SourceStage(PipelineStage):
@@ -150,6 +150,14 @@ class ViduS3MediaStage(_ViduS3SourceStage):
             src = _image(path, size)
             h, w = src.shape[-2:]
             refs = [_image(path, (2 * w, 2 * h))]
+            paths = dict.fromkeys(
+                path
+                for _, images in batch.extra["avatar_reference_changes"]
+                for path in images
+            )
+            batch.extra["avatar_reference_pixels"] = {
+                path: load_avatar_reference(path) for path in paths
+            }
             frames = batch.num_frames
         else:
             limit = (
@@ -202,6 +210,11 @@ class ViduS3VisualEncodingStage(PipelineStage):
 
     def forward(self, batch, server_args):
         batch.latents = self._encode(batch.extra.pop("source"), image=self.avatar)
+        if self.avatar:
+            batch.extra["avatar_reference_latents"] = {
+                path: self._encode(pixels, image=True)
+                for path, pixels in batch.extra.pop("avatar_reference_pixels").items()
+            }
         batch.extra["reference_latents"] = [
             self._encode(ref, image=True) for ref in batch.extra.pop("references")
         ]

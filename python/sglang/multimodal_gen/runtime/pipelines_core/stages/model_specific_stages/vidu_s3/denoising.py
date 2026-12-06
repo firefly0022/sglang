@@ -36,6 +36,9 @@ class ViduS3BackboneStage(PipelineStage):
     def forward(self, batch, server_args):
         extra = batch.extra
         seed = batch.seed[0] if isinstance(batch.seed, list) else batch.seed
+        changes = iter(extra.pop("avatar_reference_changes", ()))
+        change = next(changes, None)
+        reference_latents = extra.pop("avatar_reference_latents", {})
         if self.avatar:
             duration = (extra["valid_frames"] - 1) / 24
             req = ViduS3AvatarBackboneRequest(
@@ -43,6 +46,7 @@ class ViduS3BackboneStage(PipelineStage):
                 duration=duration,
                 seed=seed,
                 cond_video_latent=batch.latents,
+                cache_references=True,
                 audio_ref=extra["audio_ref"],
                 speech_cond=extra.pop("speech_cond"),
             )
@@ -70,6 +74,14 @@ class ViduS3BackboneStage(PipelineStage):
                         idx += 1
                     if not intervals[idx][0] <= t < intervals[idx][1]:
                         raise ValueError(f"Prompt timeline does not cover {t} seconds")
+                    while change is not None and change[0] <= t:
+                        req = replace(
+                            req,
+                            references=tuple(
+                                reference_latents[path] for path in change[1]
+                            ),
+                        )
+                        change = next(changes, None)
                     supply = not self.avatar or idx != last
                     r = replace(
                         req,

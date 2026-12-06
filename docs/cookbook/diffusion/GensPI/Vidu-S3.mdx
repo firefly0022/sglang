@@ -76,6 +76,18 @@ Avatar selects the active prompt at body times 0, 0.5, 1.0 seconds, and so on. S
 [[0, 1, "Look at the camera."], [1, 2, "Wave at the camera."]]
 ```
 
+For Avatar Mini and Pro, `--image-path` supplies the initial portrait. To condition generation on additional objects, pass up to three ordered paths with `--reference-images`. Refer to them in the caption as `<Image1>`, `<Image2>`, and `<Image3>`.
+
+To change references during the clip, use `--reference-timeline` instead. Each entry replaces the whole active set at the first half-second body boundary at or after `start`. Pass an empty list to clear the set.
+
+```bash
+--reference-timeline '[{"start":0,"images":["mug.png"]},{"start":1,"images":["fan.png","bag.png"]},{"start":2,"images":[]}]'
+```
+
+The CLI also accepts a JSON file path, resolving its image paths relative to that file. With the Python or HTTP API, pass the array directly as `reference_timeline` or supply static paths as `reference_images`. Use image paths readable by the inference process.
+
+The Avatar backbone defaults to `--i0-renoise-t 0` and `--no-sink-clean`. Set `--i0-renoise-t 0.1` to prepare an alternative portrait video KV at prefill and use it once the history window fills. The output portrait and cached audio are preserved. Set `--sink-clean` to write sink body KV from a separate forward at timestep zero after denoising.
+
 The video VAE defaults to BF16. Set `--vae-precision` to `bf16`, `fp16`, or `fp32` for both encoding and decoding. Set `--vae-decode-precision` to override decoding separately.
 
 For multipart HTTP uploads, supply `num_frames` explicitly when editing a clip of a different length than four seconds. The shared form endpoint defaults to four seconds when both `num_frames` and `seconds` are omitted.
