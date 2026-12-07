@@ -10,6 +10,8 @@ import triton.language as tl
 from torch import Tensor
 from triton.language.extra.cuda import libdevice
 
+from sglang.kernels.ops.gemm.vidu_s3_w4a8 import _load_w4a8_tile
+
 
 class ExpertRouting(NamedTuple):
     token_indices: Tensor
@@ -225,24 +227,14 @@ def grouped_matmul(
                 rows[:, None] < last_row,
                 other=0,
             )
-            byte = (k // 128) * 64 + k % 64
-            packed = tl.load(
-                WEIGHT
-                + (expert * N + columns[None, :]) * (PADDED_K // 2)
-                + byte[:, None],
-                columns[None, :] < N,
-                other=0,
-            ).to(tl.int32)
-            nibble = (packed >> (((k % 128) // 64) * 4)[:, None]) & 15
-            scale = tl.load(
-                GROUP_SCALE
-                + (expert * N + columns[None, :]) * (PADDED_K // 16)
-                + (k // 16)[:, None],
-                columns[None, :] < N,
-                other=0,
-            ).to(tl.int32)
-            magnitude = (nibble & 7) * scale
-            b = tl.where((nibble & 8) != 0, -magnitude, magnitude).to(tl.int8)
+            b = _load_w4a8_tile(
+                WEIGHT + expert * N * (PADDED_K // 2),
+                GROUP_SCALE + expert * N * (PADDED_K // 16),
+                columns,
+                k,
+                N,
+                PADDED_K,
+            )
             accumulator = tl.dot(a, b, accumulator, out_dtype=tl.int32)
         row_scale = tl.load(ROW_SCALE + rows, rows < last_row, other=0)
         channel_scale = tl.load(

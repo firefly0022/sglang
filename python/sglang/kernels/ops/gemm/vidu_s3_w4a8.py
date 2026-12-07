@@ -14,6 +14,9 @@ import triton
 import triton.language as tl
 from torch import Tensor
 from triton.language.extra.cuda import libdevice
+from triton.language.target_info import cuda_capability_geq
+
+_TRITON_38 = tl.constexpr(triton.__version__.startswith("3.8."))
 
 
 @triton.jit
@@ -44,6 +47,37 @@ def quantize_rows(
 
 
 @triton.jit
+def _load_w4a8_tile(
+    WEIGHT, GROUP_SCALE, columns, k, N: tl.constexpr, PADDED_K: tl.constexpr
+):
+    # On SM120, Triton 3.8 lowers [K, N] unpacking to scalar shared-memory
+    # traffic before the MMA. Triton 3.6 already optimizes that layout.
+    STORAGE_ORDER: tl.constexpr = (
+        _TRITON_38 and cuda_capability_geq(12, 0) and not cuda_capability_geq(12, 1)
+    )
+    if STORAGE_ORDER:
+        n, k = columns[:, None], k[None, :]
+    else:
+        n, k = columns[None, :], k[:, None]
+
+    # Each byte holds the low and high nibble planes of a K128 block.
+    byte_offset = (k // 128) * 64 + k % 64
+    packed = tl.load(
+        WEIGHT + n.to(tl.int64) * (PADDED_K // 2) + byte_offset, n < N, other=0
+    ).to(tl.int32)
+    nibble = (packed >> (((k % 128) // 64) * 4)) & 15
+    scale = tl.load(
+        GROUP_SCALE + n.to(tl.int64) * (PADDED_K // 16) + k // 16, n < N, other=0
+    ).to(tl.int32)
+    magnitude = (nibble & 7) * scale
+    b = tl.where((nibble & 8) != 0, -magnitude, magnitude).to(tl.int8)
+    if STORAGE_ORDER:
+        return b.T
+    else:
+        return b
+
+
+@triton.jit
 def packed_matmul(
     QUANTIZED,
     ROW_SCALE,
@@ -70,25 +104,7 @@ def packed_matmul(
             rows[:, None] < M,
             other=0,
         )
-        # One byte contains columns j and j+64 of a K128 block.
-        byte_offset = (k // 128) * 64 + k % 64
-        packed = tl.load(
-            WEIGHT
-            + columns[None, :].to(tl.int64) * (PADDED_K // 2)
-            + byte_offset[:, None],
-            columns[None, :] < N,
-            other=0,
-        ).to(tl.int32)
-        nibble = (packed >> (((k % 128) // 64) * 4)[:, None]) & 15
-        scale = tl.load(
-            GROUP_SCALE
-            + columns[None, :].to(tl.int64) * (PADDED_K // 16)
-            + (k // 16)[:, None],
-            columns[None, :] < N,
-            other=0,
-        ).to(tl.int32)
-        magnitude = (nibble & 7) * scale
-        b = tl.where((nibble & 8) != 0, -magnitude, magnitude).to(tl.int8)
+        b = _load_w4a8_tile(WEIGHT, GROUP_SCALE, columns, k, N, PADDED_K)
         accumulator = tl.dot(a, b, accumulator, out_dtype=tl.int32)
 
     row_scale = tl.load(ROW_SCALE + rows, rows < M, other=0)
