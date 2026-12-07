@@ -17,7 +17,7 @@ from sglang.multimodal_gen.runtime.pipelines_core.stages.base import (
     StageParallelismType,
 )
 
-from .audio import _build_avatar_audio
+from .audio import encode_avatar_dac, prepare_avatar_audio
 from .media import _image, _video, load_avatar_reference
 
 
@@ -114,24 +114,23 @@ class ViduS3AudioEncodingStage(_ViduS3SourceStage):
         if wave.size(-1) < samples:
             raise ValueError("Driving audio is shorter than requested Avatar video")
         wave = wave[..., :samples]
-        with (
-            self.use_declared_component(
-                component_name="audio_vae", module=self.modules["audio_vae"]
-            ),
-            self.use_declared_component(
-                component_name="audio_encoder", module=self.modules["audio_encoder"]
-            ),
-        ):
-            audio_features = _build_avatar_audio(
-                wave,
-                duration,
-                self.modules["audio_vae"],
-                self.modules["audio_encoder"],
-                torch.device("cpu"),
+        head, body = prepare_avatar_audio(wave, duration)
+        with self.use_declared_component(
+            component_name="audio_vae", module=self.modules["audio_vae"]
+        ) as dac:
+            latents = encode_avatar_dac(head, body, dac).cpu()
+        with self.use_declared_component(
+            component_name="audio_encoder", module=self.modules["audio_encoder"]
+        ) as wav2vec:
+            speech = wav2vec(torch.cat([head, body], dim=-1)).transpose(1, 2)
+            speech = speech.to(
+                device="cpu", dtype=torch.float32, memory_format=torch.contiguous_format
             )
-        batch.extra["audio_ref"], batch.extra["speech_cond"] = audio_features.split(
-            (64, 768), dim=1
-        )
+        if latents.shape[-1] != speech.shape[-1]:
+            raise ValueError(
+                f"audio condition length mismatch: {latents.shape[-1]} != {speech.shape[-1]}"
+            )
+        batch.extra["audio_ref"], batch.extra["speech_cond"] = latents, speech
         batch.extra["soundtrack"] = F.pad(wave[0], (2000, 0))
         return batch
 

@@ -150,11 +150,11 @@ class ViduS3Pipeline(ComposedPipelineBase):
                     name
                 )
             ):
-                # The non-folded Avatar encoder runs on the replica driver. Keep
-                # its weights on host between text encoding and video generation.
+                # Avatar runs conditioning on the replica driver and releases
+                # each encoder before video generation.
                 self.component_residency_strategies[name] = (
                     ComponentOffloadStrategy()
-                    if avatar and name == "text_encoder"
+                    if avatar
                     else ComponentResidencyStrategy()
                 )
         self.add_stage(ViduS3TextEncodingStage(self.modules, fold_text))

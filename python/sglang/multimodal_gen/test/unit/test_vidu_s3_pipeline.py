@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
+import soundfile as sf
 import torch
 
 from sglang.multimodal_gen.configs.pipeline_configs.vidu_s3 import ViduS3PipelineConfig
@@ -23,11 +25,13 @@ from sglang.multimodal_gen.runtime.models.dits.vidu_s3.dense_backbone import (
     ViduS3DenseBackbone,
 )
 from sglang.multimodal_gen.runtime.models.dits.vidu_s3.layers import renoise_avatar_head
+from sglang.multimodal_gen.runtime.models.vaes.vidu_s3_audio.dac import ResidualUnit
 from sglang.multimodal_gen.runtime.pipelines.vidu_s3 import ViduS3Pipeline
 from sglang.multimodal_gen.runtime.pipelines_core.stages.base import (
     StageParallelismType,
 )
 from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.vidu_s3 import (
+    conditioning,
     denoising,
 )
 from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.vidu_s3.timeline import (
@@ -35,8 +39,8 @@ from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.v
 )
 
 
-def test_avatar_default_text_encoder_runs_on_driver_and_offloads():
-    """A CPU-loaded T5 must move to the driver GPU for offline caption encoding."""
+def test_avatar_default_encoders_run_on_driver_and_offload():
+    """The CPU-loaded text and audio models must run on the driver GPU."""
     stages = []
     pipeline = SimpleNamespace(
         snapshot=SimpleNamespace(task="avatar"),
@@ -54,14 +58,61 @@ def test_avatar_default_text_encoder_runs_on_driver_and_offloads():
         should_configure_layerwise_offload_for_lazy_component=lambda name: False,
     )
     ViduS3Pipeline.create_pipeline_stages(pipeline, server_args)
-    assert (
-        stages[0].parallelism_type
-        == StageParallelismType.MAIN_RANK_ONLY_AND_SEND_TO_OTHERS
+    for stage in stages[:2]:
+        assert (
+            stage.parallelism_type
+            == StageParallelismType.MAIN_RANK_ONLY_AND_SEND_TO_OTHERS
+        )
+    for name in ("text_encoder", "audio_vae", "audio_encoder"):
+        assert isinstance(
+            pipeline.component_residency_strategies[name], ComponentOffloadStrategy
+        )
+
+
+def test_avatar_audio_uses_each_encoder_while_it_is_resident(tmp_path):
+    """Starting Wav2Vec2 residency before DAC runs sends DAC back to the CPU."""
+    path = tmp_path / "speech.wav"
+    sf.write(path, torch.zeros(48000).numpy(), 48000)
+    active = None
+
+    @contextmanager
+    def use(*, component_name, module):
+        nonlocal active
+        active = component_name
+        yield module
+        active = None
+
+    def encode_dac(wave):
+        assert active == "audio_vae"
+        return wave.new_zeros(1, 64, wave.size(-1) // 960)
+
+    def encode_speech(wave):
+        assert active == "audio_encoder"
+        return wave.new_zeros(1, wave.size(-1) // 960, 768)
+
+    dac = SimpleNamespace(sample_rate=48000, downsampling_ratio=960, encode=encode_dac)
+    stage = conditioning.ViduS3AudioEncodingStage(
+        {"audio_vae": dac, "audio_encoder": encode_speech}
     )
-    assert isinstance(
-        pipeline.component_residency_strategies["text_encoder"],
-        ComponentOffloadStrategy,
+    stage.use_declared_component = use
+    batch = SimpleNamespace(num_frames=25, audio_path=path, extra={})
+    stage.forward(batch, None)
+    assert batch.extra["audio_ref"].shape == (1, 64, 58)
+    assert batch.extra["speech_cond"].shape == (1, 768, 58)
+
+
+def test_dac_normalized_weight_follows_component_offload():
+    """Legacy DAC convolutions kept their last computed weight on the old device."""
+    conv = ResidualUnit(2).block[3]
+    weight = torch.tensor([[[3.0], [4.0]], [[4.0], [3.0]]])
+    bias = torch.zeros(2)
+    conv.load_state_dict(
+        {"weight_g": torch.full((2, 1, 1), 5.0), "weight_v": weight, "bias": bias}
     )
+    wave = torch.ones(1, 2, 8)
+    torch.testing.assert_close(conv(wave), torch.nn.functional.conv1d(wave, weight))
+    conv.to("meta")
+    assert conv.weight.device.type == "meta"
 
 
 def test_native_root_without_diffusers_metadata(tmp_path):

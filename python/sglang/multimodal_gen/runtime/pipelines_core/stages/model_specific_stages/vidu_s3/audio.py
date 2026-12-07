@@ -48,33 +48,28 @@ def _encode_audio_chunks(
     return torch.cat(pieces, dim=2)
 
 
-def _build_avatar_audio(
-    audio: torch.Tensor,
-    duration: float,
-    audio_vae,
-    wav2vec,
-    device: torch.device,
-) -> torch.Tensor:
-    """Build ``[1, 832, 8 + 50 * duration]`` avatar audio conditioning (fp32)."""
+def prepare_avatar_audio(
+    audio: torch.Tensor, duration: float
+) -> tuple[torch.Tensor, torch.Tensor]:
     if abs(duration * 2 - round(duration * 2)) > 1e-6:
         raise ValueError("avatar audio requires duration in 0.5 s steps")
-    if (audio_vae.sample_rate, audio_vae.downsampling_ratio) != (48000, 960):
-        raise ValueError("avatar audio requires the 48 kHz / 960 DAC grid")
     body = _fit_audio(audio, duration)
     head = body.new_zeros(1, body.shape[1], round(_AUDIO_SAMPLE_RATE * _HEAD_SECONDS))
+    return head, body
+
+
+def encode_avatar_dac(
+    head: torch.Tensor, body: torch.Tensor, audio_vae
+) -> torch.Tensor:
+    if (audio_vae.sample_rate, audio_vae.downsampling_ratio) != (48000, 960):
+        raise ValueError("avatar audio requires the 48 kHz / 960 DAC grid")
     boundaries = range(
         0, body.shape[-1] // audio_vae.downsampling_ratio + 1, _CHUNK_TOKENS
     )
-    latents = torch.cat(
+    return torch.cat(
         [
             audio_vae.encode(head),
             _encode_audio_chunks(audio_vae, body, boundaries, overlap_tokens=5),
         ],
         dim=2,
     )
-    speech = wav2vec(torch.cat([head, body], dim=-1)).transpose(1, 2)
-    if latents.shape[-1] != speech.shape[-1]:
-        raise ValueError(
-            f"audio condition length mismatch: {latents.shape[-1]} != {speech.shape[-1]}"
-        )
-    return torch.cat([latents.to(device), speech.to(device)], dim=1)

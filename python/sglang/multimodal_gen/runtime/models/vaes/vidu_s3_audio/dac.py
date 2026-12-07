@@ -36,8 +36,9 @@ class Snake1d(nn.Module):
 
 
 def _conv(*args, **kwargs) -> nn.Conv1d:
-    # Checkpoint stores weight_g / weight_v, so these layers need legacy weight_norm.
-    return nn.utils.weight_norm(nn.Conv1d(*args, **kwargs))
+    # The parametrization loads legacy weight_g/weight_v and computes the
+    # normalized weight on demand so it follows component offload.
+    return nn.utils.parametrizations.weight_norm(nn.Conv1d(*args, **kwargs))
 
 
 class ResidualUnit(nn.Module):
